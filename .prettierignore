@@ -2,7 +2,7 @@ node_modules/
 dist/
 build/
 target/
-src-tauri/
+vendor/
 *.backup.js
 *.min.js
 package-lock.json

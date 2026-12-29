@@ -7,7 +7,7 @@ Files: *
 Copyright: 2024-2026 Viet Anh Nguyen
 License: LGPL-3.0-or-later
 
-Files: src-tauri/vendor/*
+Files: vendor/*
 Copyright: various upstream authors
 Comment: Vendored Rust dependencies, required because Launchpad builders have no
  network access. Each crate carries its own licence in its directory; the tree
@@ -25,4 +25,4 @@ License: LGPL-3.0-or-later
 License: MIT or Apache-2.0
  Vendored dependencies are provided under the MIT licence or the Apache
  License 2.0 at the recipient's option. Full texts accompany each crate under
- src-tauri/vendor/.
+ vendor/.

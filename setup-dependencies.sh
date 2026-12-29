@@ -172,5 +172,5 @@ echo -e "${BLUE}║                                                            �
 echo -e "${BLUE}╚════════════════════════════════════════════════════════════╝${NC}"
 echo ""
 echo -e "${GREEN}You can now run ThinkUtils:${NC}"
-echo -e "  npm run tauri dev"
+echo -e "  cargo run"
 echo ""

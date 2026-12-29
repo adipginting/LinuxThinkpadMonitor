@@ -1,10 +1,10 @@
 # ThinkUtils
 
-A powerful, native desktop application that unlocks the full potential of your ThinkPad on Linux. Built with Tauri for blazing-fast performance, ThinkUtils gives you complete control over fan speeds, battery health, CPU performance, and system monitoring—all through a sleek, modern interface inspired by ThinkPad's iconic design.
+A powerful, native desktop application that unlocks the full potential of your ThinkPad on Linux. Built with Rust and the native GPUI framework, ThinkUtils gives you complete control over fan speeds, battery health, CPU performance, and system monitoring—all through a sleek, modern interface inspired by ThinkPad's iconic design.
 
 ![ThinkUtils](https://img.shields.io/badge/platform-Linux-blue)
 ![License](https://img.shields.io/badge/license-LGPL%20v3-green)
-![Tauri](https://img.shields.io/badge/Built%20with-Tauri-orange)
+![GPUI](https://img.shields.io/badge/Built%20with-GPUI-orange)
 
 ## Screenshots
 
@@ -134,7 +134,7 @@ Never lose your carefully tuned settings. Sync your ThinkUtils configuration to 
 
 ## How it Works
 
-ThinkUtils combines the performance of Rust with the flexibility of web technologies to deliver a native desktop experience:
+ThinkUtils uses native Rust and GPUI rendering with a shared hardware service library:
 
 - **Rust backend** provides blazing-fast system access and direct hardware control with minimal overhead
 - **sensors command** (lm-sensors) reads temperature data from all available thermal sensors
@@ -181,131 +181,76 @@ sudo modprobe thinkpad_acpi
 ## Development
 
 ### Prerequisites
-- Rust (1.70 or later)
-- Node.js and npm
-- Development dependencies for your distribution
+- Rust, as pinned in `rust-toolchain.toml`
+- Linux runtime libraries for native X11/Wayland and Vulkan rendering
 
 **Debian/Ubuntu:**
 ```bash
-sudo apt install build-essential \
-    cargo \
-    curl \
-    file \
-    git \
-    libayatana-appindicator3-dev \
-    librsvg2-dev \
-    libssl-dev \
-    libwebkit2gtk-4.1-dev \
-    npm \
-    wget
+sudo apt install build-essential pkg-config libssl-dev \
+    libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxcb1-dev \
+    libwayland-dev libfontconfig1-dev libgl1-mesa-dev libegl1-mesa-dev \
+    libvulkan-dev mesa-vulkan-drivers
 ```
 
 **Fedora:**
 ```bash
-sudo dnf install cargo \
-    curl \
-    file \
-    git \
-    libappindicator-gtk3-devel \
-    librsvg2-devel \
-    npm \
-    openssl-devel \
-    webkit2gtk4.1-devel \
-    wget
+sudo dnf install gcc pkgconf-pkg-config openssl-devel \
+    libxkbcommon-devel libxkbcommon-x11-devel libX11-devel libxcb-devel \
+    wayland-devel fontconfig-devel mesa-libGL-devel mesa-libEGL-devel \
+    vulkan-loader-devel mesa-vulkan-drivers
 ```
 
 ### Getting Started
 
-1. **Clone and install dependencies:**
+1. **Clone the repository:**
 ```bash
 git clone https://github.com/vietanhdev/ThinkUtils.git
 cd ThinkUtils
-npm install
 ```
 
 2. **Run in development mode:**
 ```bash
-npm run tauri dev
+cargo run -- --view home
 ```
 
-3. **Build for production:**
+3. **Build and package for production:**
 ```bash
-npm run tauri build
+./scripts/package-linux.sh
 ```
 
-The built packages will be in `src-tauri/target/release/bundle/`
+The native packages are written to `target/package/`.
 
 ### Code Quality & Linting
 
-ThinkUtils uses comprehensive linting and formatting tools:
-
-- **ESLint** — JavaScript linting
-- **HTMLHint** — HTML validation
-- **Stylelint** — CSS linting
-- **Prettier** — Code formatting
-- **Husky + lint-staged** — Pre-commit hooks on staged files
-
 ```bash
-npm run lint          # Run all linters
-npm run lint:fix      # Auto-fix issues
-npm run format        # Format all files
-npm run validate      # Full validation (lint + format check)
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+npm ci && npm run validate  # documentation site lint and formatting
 ```
 
-Pre-commit hooks run automatically on `git commit`. If linting fails, fix with `npm run lint:fix`, re-stage, and commit again.
+Pre-commit hooks run lint-staged on staged documentation files.
 
 ### Project Structure
 
 ```
 ThinkUtils/
-├── src/                        # Frontend (vanilla JS, no framework)
-│   ├── index.html              # Main UI
-│   ├── styles.css              # CSS entry point (imports modules)
-│   ├── styles/                 # Modular CSS (see docs/development/css.md)
-│   ├── icons/                  # SVG icons
-│   ├── assets/                 # Logo and static assets
-│   └── js/                     # JavaScript modules
-│       ├── app.js              # Initialization entry point
-│       ├── state.js            # Centralized state object
-│       ├── dom.js              # Cached DOM references
-│       ├── navigation.js       # View routing
-│       ├── settingsManager.js  # Settings load/save/apply
-│       ├── fanCurve.js         # Canvas-based curve editor
-│       ├── titlebar.js         # Custom window titlebar
-│       ├── about.js            # About dialog
-│       ├── templateLoader.js   # HTML template loading
-│       ├── utils.js            # Shared utilities
-│       └── views/              # One JS file per feature
-│           ├── home.js
-│           ├── fan.js
-│           ├── battery.js
-│           ├── performance.js
-│           ├── monitor.js
-│           ├── system.js
-│           ├── security.js
-│           ├── sync.js
-│           └── mcp.js
-├── src-tauri/                  # Backend (Rust)
-│   ├── src/
-│   │   ├── lib.rs              # Tauri command registration
-│   │   ├── fan_control.rs      # Manual fan speed control
-│   │   ├── fan_curve.rs        # Auto fan curve (background task)
-│   │   ├── battery.rs          # Battery info and thresholds
-│   │   ├── performance.rs      # CPU governor, turbo, power profiles
-│   │   ├── monitor.rs          # System stats (CPU, memory, disk, net)
-│   │   ├── permissions.rs      # One-time permission setup
-│   │   ├── security.rs         # ClamAV integration
-│   │   ├── sync.rs             # Google OAuth + Drive sync
-│   │   ├── settings.rs         # Persistent storage
-│   │   ├── system_info.rs      # Hardware info
-│   │   ├── auth.rs             # OAuth helpers
-│   │   └── mcp.rs              # MCP server
-│   ├── tauri.conf.json         # Tauri configuration
-│   └── icons/                  # Generated app icons
-├── docs/                       # Documentation
-├── scripts/                    # Build and install scripts
-├── polkit/                     # Polkit policy files
-└── screenshots/                # App screenshots
+├── src/                      # Rust UI and application integration
+│   ├── main.rs               # GPUI entry point and window setup
+│   ├── ui/                   # Native views, shell and state
+│   ├── input.rs              # Inline text editing
+│   ├── widgets.rs, theme.rs  # Controls and theme
+│   ├── desktop.rs, tray.rs   # Desktop integration
+│   ├── fan_curve.rs          # Fan control and safety
+│   └── ...                   # Other desktop integration modules
+├── src/lib.rs                # Shared thinkutils_lib hardware service library
+├── src/{battery,performance,monitor,permissions,security,sync,settings,mcp}.rs
+├── assets/                   # Native app icons
+├── packaging/                # Package formats and helper/polkit files
+├── tests/                    # Integration tests and hardware fixtures
+├── scripts/                  # Native build, package and release scripts
+├── docs/                     # VitePress documentation site
+└── screenshots/              # App screenshots
 ```
 
 ### Documentation
@@ -315,7 +260,7 @@ Full documentation at [thinkutils.nrl.ai](https://thinkutils.nrl.ai), or browse 
 - [Installation](docs/guide/installation.md) — Install methods
 - [Permissions](docs/guide/permissions.md) — How permissions work
 - [Architecture](docs/development/architecture.md) — Codebase overview
-- [CSS Architecture](docs/development/css.md) — Frontend styling structure
+- [Packaging](docs/development/packaging.md) — Native Linux packaging
 - [Google OAuth Setup](docs/development/google-oauth.md) — Cloud sync configuration
 - [Icon Generation](docs/development/icons.md) — Regenerating app icons
 
@@ -328,9 +273,11 @@ Launch ThinkUtils from your application menu or run:
 thinkutils
 ```
 
-### Navigation
+### Navigation and keyboard shortcuts
 
-Use the left sidebar to navigate between features:
+Use the left sidebar to navigate between features. Tab and Shift+Tab move through controls; Enter or Space activates a focused button. Alt+1–9 select views, Alt+Left/Right switch adjacent views, Escape closes dialogs, and Ctrl+Q quits. Shortcuts are listed in `thinkutils --help`.
+
+The views are:
 - **Home** — Quick settings and system overview
 - **Fan Control** — Manage cooling and temperatures
 - **Battery** — Battery health and charge thresholds
@@ -398,7 +345,7 @@ For commercial licensing inquiries, please contact: https://www.vietanh.dev/cont
 
 ## Credits
 
-- Built with [Tauri](https://tauri.app/)
+- Built with [GPUI](https://gpui.rs/), Zed's Rust UI framework
 - Icons from Lucide
 
 ## Disclaimer

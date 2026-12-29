@@ -4,20 +4,27 @@ set -e
 echo "=== ThinkUtils Upgrade ==="
 echo ""
 
-# Build
+# Build the release binary and the .deb with plain cargo. There is no Tauri
+# bundler in this project anymore; scripts/package-linux.sh assembles the
+# package formats the release workflow publishes.
 echo "Building..."
-npm run tauri build
+case "$(uname -m)" in
+    x86_64) DEB_ARCH=amd64 ;;
+    aarch64) DEB_ARCH=arm64 ;;
+    *) echo "Error: unsupported architecture $(uname -m)"; exit 1 ;;
+esac
+# Only the .deb is needed for a local upgrade.
+FORMATS=deb DEB_ARCH="$DEB_ARCH" ./scripts/package-linux.sh
 
-# Find the .deb
-DEB=$(ls -t src-tauri/target/release/bundle/deb/*.deb 2>/dev/null | head -1)
+VERSION="$(jq -r .version package.json)"
+DEB="target/package/thinkutils_${VERSION}_${DEB_ARCH}.deb"
 
-if [ -z "$DEB" ]; then
-    echo "Error: No .deb package found"
+if [ ! -f "$DEB" ]; then
+    echo "Error: No .deb package found at $DEB"
     exit 1
 fi
 
-VERSION=$(basename "$DEB" | grep -oP '\d+\.\d+\.\d+')
-echo "Installing ThinkUtils v${VERSION}..."
+echo "Installing ThinkUtils v${VERSION} (${DEB_ARCH})..."
 echo ""
 
 sudo dpkg -i "$DEB"

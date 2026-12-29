@@ -3,10 +3,10 @@
 # Launch-test the built packages in clean containers.
 #
 # Why this exists: CI proves the packages BUILD. Nothing has ever proved they
-# RUN. "npm run tauri build exited 0" and "the .deb is 8MB" are both true of a
-# binary that dies before it draws a window -- and this app builds a tray icon
-# unconditionally against libayatana-appindicator3, which is exactly the
-# dlopen-panic shape that has shipped broken in comparable projects.
+# RUN. "cargo build exited 0" and "the .deb is 8MB" are both true of a binary
+# that dies before it draws a window -- a missing Vulkan driver, xkbcommon or
+# xcb library on the target distro is exactly that shape. ThinkUtils is a
+# native GPUI app (X11/Wayland + Vulkan via Mesa), no webview.
 #
 # THE HARDWARE PROBLEM
 # --------------------
@@ -17,28 +17,17 @@
 # DEGRADES CLEANLY when the hardware is absent -- rather than crashing, hanging,
 # or painting an empty window.
 #
-# It draws that distinction three ways, none of which touch hardware:
+# It draws that distinction in ways that do not touch hardware:
 #
-#  (a) The assertion surface is hardware-independent by construction.
-#      src/index.html ships exactly two visible strings ("Home" and "Quick
-#      settings and overview") plus four EMPTY containers. Every other word on
-#      screen -- the sidebar labels, the section headings -- appears only because
-#      templateLoader.js fetched a template over tauri:// and injected it. Those
-#      labels are literal template markup; no /proc or /sys read produces them.
-#      So OCR finding "Fan Control" proves the JS ran, on any machine. And OCR
-#      finding "Home" while finding NO sidebar label is the exact signature of
-#      "WebKit loaded the page, the JS died" -- checked explicitly below, because
-#      every other assertion in this file passes in that state.
+#  (a) The assertion surface is hardware-independent by construction: the GPUI
+#      window draws its labels from Rust code, so OCR finding the
+#      sidebar/heading text ("Fan Control", "Battery", ...) proves the window
+#      actually rendered its UI on the container's display + software Vulkan
+#      stack, on any machine, without needing a ThinkPad.
 #
-#  (b) The app declares its own hardware state. It prints "hw probe:" naming each
-#      path it found and "hw mode:". In a container the correct, PASSING answer
-#      is "degraded". An app claiming "full" in a container is detecting hardware
-#      that is not there, which is reported as a warning.
-#
-#  (c) The frontend reports uncaught exceptions to the backend, which prints
-#      them. This is the one that matters most: a view dying on an absent sysfs
-#      path leaves the sidebar painted and the process alive, and that error line
-#      is the only tell.
+#  (b) We check the native GPUI process stays alive, maps a correctly sized
+#      window and paints real pixels; the launch script does not rely on old
+#      frontend or webview probe log lines.
 #
 # Usage:
 #   scripts/test-gui-packages-docker.sh                 # every target
@@ -50,7 +39,7 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ASSETS="${ASSETS:-${REPO_ROOT}/src-tauri/target/release/bundle}"
+ASSETS="${ASSETS:-${REPO_ROOT}/target/package}"
 OUTDIR="${OUTDIR:-${REPO_ROOT}/build/gui-test-out}"
 READY_TIMEOUT="${READY_TIMEOUT:-60}"
 SETTLE="${SETTLE:-5}"
@@ -62,7 +51,7 @@ mkdir -p "${OUTDIR}"
 # Runs on whatever architecture it is invoked on, NATIVELY. CI drives it once per
 # arch on a matching runner (ubuntu-24.04 / ubuntu-24.04-arm).
 #
-# Never under qemu: emulating a WebKit GUI is slow and fails on graphics paths no
+# Never under qemu: emulating a GPUI GUI is slow and fails on graphics paths no
 # real user touches, so a red result would be uninformative rather than useful.
 # Refuse rather than produce that result, since a misleading failure is worse
 # than no coverage -- people learn to ignore the job.
@@ -80,17 +69,15 @@ if [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ] || [ -e /proc/sys/fs/binfmt_misc
     echo "         If these containers are emulated, failures here are not real." >&2
 fi
 
-# Each packaging format spells the architecture differently, and Tauri's bundlers
-# take it from the build host rather than from any manifest. Deriving all three
-# from `uname -m` keeps the artifact patterns below honest on either runner --
+# Each packaging format spells the architecture differently (see
+# scripts/package-linux.sh). Deriving all three from `uname -m` keeps the
+# artifact patterns below honest on either runner --
 # hardcoding amd64/x86_64 made them match nothing on aarch64, which stage_one
 # reports as "no artifact" rather than as an unsupported architecture.
-# All three differ, and AppImage is the trap: it follows the DEB convention on
-# x86_64 (amd64) but the RPM convention on aarch64 (aarch64, not arm64). So it
-# cannot be derived from either of the others, and a script that reuses DEB_ARCH
-# for it is correct on x86_64 by coincidence and broken on ARM. That is exactly
-# how it shipped -- the mismatch is invisible until something actually runs the
-# suite on aarch64.
+# All three differ, and AppImage is the trap: the release names it after the
+# DEB convention on x86_64 (amd64) but the RPM convention on aarch64 (aarch64,
+# not arm64). This table is the single place that mapping lives for the launch
+# suite.
 #
 #   format      x86_64    aarch64
 #   .deb        amd64     arm64
@@ -133,12 +120,12 @@ fi
 stage_one() {
     local pattern="$1"
     local versioned="${pattern//VERSION/${VERSION}}"
-    local matches=("${ASSETS}"/*/${versioned})
+    local matches=("${ASSETS}"/*${versioned})
 
     if [ "${#matches[@]}" -eq 0 ]; then
         echo "ERROR: no artifact matching '${versioned}' under ${ASSETS}" >&2
-        echo "       build first: npm run tauri build" >&2
-        local any=("${ASSETS}"/*/${pattern//VERSION/*})
+        echo "       build first: scripts/package-linux.sh" >&2
+        local any=("${ASSETS}"/*${pattern//VERSION/*})
         if [ "${#any[@]}" -gt 0 ]; then
             echo "       found these other versions instead:" >&2
             printf '         %s\n' "${any[@]}" >&2
@@ -154,7 +141,7 @@ stage_one() {
     # Stale artifacts are not fatal here, but they are worth saying out loud:
     # release.yml selects with `ls *.deb | head -n 1`, which would rename an old
     # package to the new version's name and publish it.
-    local all=("${ASSETS}"/*/${pattern//VERSION/*})
+    local all=("${ASSETS}"/*${pattern//VERSION/*})
     if [ "${#all[@]}" -gt 1 ]; then
         echo "  note: ${#all[@]} builds present, testing v${VERSION}. Stale artifacts:" >&2
         for f in "${all[@]}"; do
@@ -169,30 +156,24 @@ stage_one() {
 TARGETS=("$@")
 if [ "${#TARGETS[@]}" -eq 0 ]; then
     TARGETS=(
-        deb:ubuntu:22.04      # the build floor -- release.yml builds here, and it
-                              # is the oldest release carrying libwebkit2gtk-4.1
+        deb:ubuntu:22.04      # the glibc build floor -- release.yml builds here
+                              # (ubuntu:22.04, glibc 2.35)
         deb:ubuntu:24.04      # current LTS, where most users are
-        deb:debian:12         # non-Ubuntu Debian: different WebKit and GTK point
-                              # revisions, different appindicator packaging
-        rpm:fedora:41         # the ONLY coverage the .rpm has ever had. It is
-                              # bundled by Tauri running on Ubuntu, so its
-                              # generated Requires: come from a Debian view of
-                              # the world. Pinned, not :latest -- a Fedora rebase
-                              # must not turn CI red for unrelated reasons.
-        appimage:ubuntu:22.04 # an AppImage is a portability claim; test it on the
-                              # oldest supported base where a missing bundled
-                              # library actually surfaces
+        deb:debian:12         # non-Ubuntu Debian: different Mesa/Vulkan and
+                              # fontconfig packaging
+        rpm:fedora:41         # the ONLY coverage the .rpm has ever had. Pinned,
+                              # not :latest -- a Fedora rebase must not turn CI
+                              # red for unrelated reasons.
+        appimage:ubuntu:22.04 # closest to the release build floor; the AppImage
+                              # carries no bundled libraries, so a missing host
+                              # dependency surfaces here
     )
 fi
 
-# Xvfb plus software rendering. Containers have no GPU, and WebKitGTK's DMA-BUF
-# renderer fails without one. These are harness settings, not app requirements.
-#
-# xcompmgr is here for a ThinkUtils-specific reason: tauri.conf.json sets
-# transparent:true and decorations:false. An ARGB window with no compositing
-# manager has undefined content behind it under Xvfb, which makes the colour
-# count and OCR read garbage. If it is unavailable the run continues and the
-# pixel checks degrade to warnings rather than lying.
+# Xvfb plus software Vulkan (Mesa lavapipe) / GL. Containers have no GPU;
+# WGPU_BACKEND=vulkan + LIBGL_ALWAYS_SOFTWARE=1 select Mesa's llvmpipe/vulkan
+# software driver on the X11 backend (/tmp/.X11-unix/X99, no WAYLAND_DISPLAY).
+# These are harness settings, not app requirements.
 read -r -d '' GUI_ENV <<'ENVEOF' || true
   for t in Xvfb import identify compare xdotool pgrep tesseract convert; do
     command -v "$t" >/dev/null || {
@@ -201,10 +182,11 @@ read -r -d '' GUI_ENV <<'ENVEOF' || true
       exit 90; }
   done
   export DISPLAY=:99
-  export WEBKIT_DISABLE_COMPOSITING_MODE=1
-  export WEBKIT_DISABLE_DMABUF_RENDERER=1
+  # No compositor is running, so tell GPUI there is no Wayland socket to try;
+  # it then connects to DISPLAY (:99).
+  unset WAYLAND_DISPLAY
+  export WGPU_BACKEND=vulkan
   export LIBGL_ALWAYS_SOFTWARE=1
-  export GDK_BACKEND=x11
   export NO_AT_BRIDGE=1
   Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
   # Poll for the X socket rather than sleeping a guessed interval.
@@ -221,7 +203,7 @@ ENVEOF
 # sleep is slower than needed on a fast runner and flaky on a slow one.
 read -r -d '' WAIT_READY <<'WEOF' || true
   for i in $(seq 1 __READY_TIMEOUT__); do
-    grep -q "\[thinkutils\] frontend ready:" /tmp/app.log 2>/dev/null && break
+    xdotool search --onlyvisible --class com.vietanhnv.thinkutils >/dev/null 2>&1 && break
     kill -0 $APP_PID 2>/dev/null || break
     sleep 1
   done
@@ -248,70 +230,23 @@ read -r -d '' VERDICT <<'VEOF' || true
   # the user gets a broken window. The appindicator entry is not hypothetical --
   # this app builds a tray icon unconditionally.
   for sig in "undefined symbol" "cannot open shared object" "Segmentation fault" \
-             "Failed to load module" "WebKitWebProcess.*crashed" "Exec format error"; do
+             "Failed to load module" "Exec format error" "ERROR wgpu" "No suitable adapter"; do
     grep -qE "${sig}" /tmp/app.log && {
       echo "FAIL: log contains a known-bad signature: ${sig}"; fail=1; }
   done
 
-  # ------------------------------------------------ must be a RELEASE build
-  grep -qE "webview url: https?://" /tmp/app.log && {
-    echo "FAIL: DEV build - the UI loads over http, not the embedded frontend"; fail=1; }
-  grep -q "webview url: tauri://" /tmp/app.log || {
-    echo "FAIL: webview did not load the embedded frontend"; fail=1; }
-
-  # ----------------------------------------------------- hardware, honestly
-  # The probe line existing at all proves the detection path RAN and returned
-  # rather than panicking on a missing file.
-  if grep -q "\[thinkutils\] hw probe:" /tmp/app.log; then
-    echo "OK: $(grep -m1 'hw probe:' /tmp/app.log)"
-  else
-    echo "FAIL: no hardware probe line - detection never completed"; fail=1
-  fi
-  if grep -q "hw mode: degraded" /tmp/app.log; then
-    echo "OK: correctly reports degraded mode (no ThinkPad hardware in a container)"
-  elif grep -q "hw mode: full" /tmp/app.log; then
-    echo "WARN: reports FULL hardware mode inside a container - detection is"
-    echo "      producing false positives. Not failing this suite, but it is a bug."
-  fi
-
-  # ------------------------------------------- the frontend finished booting
-  if grep -q "\[thinkutils\] frontend ready:" /tmp/app.log; then
-    echo "OK: $(grep -m1 'frontend ready:' /tmp/app.log)"
-  else
-    echo "FAIL: frontend never signalled ready - JS init did not complete"; fail=1
-  fi
-  # Reaching "ready" no longer means every view wired up: each setup step is
-  # isolated so one failure cannot abort the boot. That is the right behaviour
-  # for users and a blind spot for this test, since a partially wired app paints
-  # exactly like a working one.
-  if grep -q "\[thinkutils\] frontend init had" /tmp/app.log; then
-    echo "FAIL: frontend booted with failing setup step(s):"
-    grep "frontend init had" /tmp/app.log | head -5 | sed "s/^/    /"
-    fail=1
-  fi
-  # The check that catches a view dying on a missing sysfs path while the sidebar
-  # still paints and the process still lives.
-  if grep -q "\[thinkutils\] frontend error:" /tmp/app.log; then
-    echo "FAIL: uncaught frontend exception(s):"
-    grep "frontend error:" /tmp/app.log | head -10 | sed "s/^/    /"
-    fail=1
+  # The native window is the readiness signal; the view must paint below.
+  if grep -q "Failed to load module" /tmp/app.log; then
+    echo "FAIL: the renderer failed"; fail=1
   fi
 
   kill -0 $APP_PID 2>/dev/null || { echo "FAIL: process died during settle"; fail=1; }
 
-  # -------------------------------------------------- the web engine started
-  if pgrep -f "WebKitWebProcess" >/dev/null 2>&1; then
-    echo "OK: WebKitWebProcess is running"
-  else
-    echo "FAIL: no WebKitWebProcess - the webview never started"; fail=1
-  fi
-
   # --------------------------------------------------------- a real window
-  # Pick the LARGEST match, never the first: there is no window manager, and GTK
-  # maps small helper windows carrying the same name.
+  # Pick the LARGEST match, never the first: there is no window manager, and
+  # helper windows may carry the same name. Fall back to all visible windows so
+  # a naming change degrades rather than falsely failing.
   WIDS="$(xdotool search --name "ThinkUtils" 2>/dev/null || true)"
-  # decorations:false means GTK, not a WM, owns the title. Fall back to all
-  # visible windows so a naming change degrades rather than falsely failing.
   [ -z "${WIDS}" ] && WIDS="$(xdotool search --onlyvisible --name "." 2>/dev/null || true)"
   WID=""; BESTA=0; W=0; H=0
   for w in ${WIDS}; do
@@ -324,8 +259,8 @@ read -r -d '' VERDICT <<'VEOF' || true
   done
   if [ -n "${WID}" ]; then
     echo "window: id=${WID} ${W}x${H}"
-    # tauri.conf.json declares 1200x700 with minimums of 700x600. Assert well
-    # below the minimum so a legitimate size change never breaks CI, but 0x0 does.
+    # src/main.rs opens a 1200x720 window. Assert well below that so a legitimate
+    # size change never breaks CI, but 0x0 does.
     if [ "${W}" -lt 600 ] || [ "${H}" -lt 400 ]; then
       echo "FAIL: largest window is only ${W}x${H} - too small to be usable"; fail=1; fi
   else
@@ -351,9 +286,8 @@ read -r -d '' VERDICT <<'VEOF' || true
   if [ -f /tmp/shot.png ]; then
     colors=$(identify -format "%k" /tmp/shot.png 2>/dev/null || echo 0)
     echo "distinct colours on screen: ${colors}"
-    # Dark theme (--bg-primary #1a1a1a on --text-primary #fff). Antialiased white
-    # on near-black still yields hundreds of greys, so this threshold fails only
-    # on genuinely empty output, never on a restyle.
+    # A rendered dark UI with antialiased text yields hundreds of colours; this
+    # threshold fails only on genuinely empty output, never on a restyle.
     [ "${colors:-0}" -lt 40 ] && {
       echo "FAIL: window appears blank (${colors} colours)"; fail=1; }
 
@@ -389,39 +323,28 @@ read -r -d '' VERDICT <<'VEOF' || true
     printf '%s' "${OCRTXT}" > /out/ocr.txt 2>/dev/null || true
     echo "----- OCR -----"; echo "${OCRTXT}" | grep -v "^[[:space:]]*$" | head -30; echo "---------------"
 
-    # WHY THESE STRINGS: every label below lives in src/templates/, and reaches
-    # the screen only if templateLoader.js fetched it over tauri:// and injected
-    # it. They are literal markup -- not one is produced by reading /proc or /sys.
-    # So they prove the JS ran AND are hardware-independent, which is exactly what
-    # makes this test meaningful in a container with no ThinkPad in it.
+    # WHY THESE STRINGS: these labels are the headings and sidebar/navigation
+    # entries painted by src/ui/. They are literal UI text -- not one is produced
+    # by reading /proc or /sys. So OCR finding them proves the GPUI window
+    # rendered AND is hardware-independent, which is exactly what makes this test
+    # meaningful in a container with no ThinkPad in it.
     #
     # Deliberately lenient about WHICH labels: OCR on a software-rendered
     # screenshot is not reliable enough to demand a specific string, and pinning
     # one would make every copy change a release blocker.
-    # Includes the first-run permissions dialog. On a machine that has never been
-    # set up -- which every container is -- the app correctly opens that dialog
-    # over the main view, so the sidebar is not what OCR sees. The dialog lives in
-    # templates/dialogs.html, so it is injected-template text too and proves the
-    # same thing. The first run of this test failed on exactly that.
+    # Includes the first-run permissions dialog labels, since a fresh container
+    # may show that dialog over the main view.
     LABELS="Fan Control|Battery|Performance|Monitor|System Info|Security|AI Integration|Sync|About|System Overview|Quick Settings|Power Profile|CPU Governor|Turbo Boost|Permissions Required|One-time setup|WHAT WILL BE CONFIGURED|Fan speed control|Battery charge thresholds"
     HITS="$(echo "${OCRTXT}" | grep -oiE "${LABELS}" | tr "[:upper:]" "[:lower:]" | sort -u)"
     NHITS="$(echo "${HITS}" | grep -c . || true)"
     echo "injected-template labels recognised (${NHITS}): $(echo ${HITS} | tr '\n' ' ')"
 
     if [ "${NHITS:-0}" -ge 3 ]; then
-      echo "OK: the frontend fetched, injected and painted its templates"
+      echo "OK: the GPUI window painted its view labels"
     else
-      # The specific, nameable failure: WebKit rendered index.html's own static
-      # text but templateLoader never ran. Every other check above passes here.
-      if grep -qiE "quick settings and overview" <<<"${OCRTXT}"; then
-        echo "FAIL: only index.html's STATIC text is on screen - templateLoader.js"
-        echo "      never injected the sidebar or views. WebKit loaded the page;"
-        echo "      the JS did not run."
-      else
-        NALNUM="$(echo "${OCRTXT}" | tr -cd "[:alnum:]" | wc -c)"
-        echo "FAIL: no injected UI text recognised (${NALNUM} alphanumeric chars)"
-        echo "      see shot.png and ocr.txt in the uploaded artifacts"
-      fi
+      NALNUM="$(echo "${OCRTXT}" | tr -cd "[:alnum:]" | wc -c)"
+      echo "FAIL: no UI text recognised (${NALNUM} alphanumeric chars)"
+      echo "      see shot.png and ocr.txt in the uploaded artifacts"
       fail=1
     fi
   else
@@ -477,6 +400,10 @@ for spec in "${TARGETS[@]}"; do
               ${RETRY}
               retry apt-get update -qq >/dev/null
               retry apt-get install -y -qq xvfb imagemagick x11-apps xdotool xcompmgr procps tesseract-ocr >/dev/null 2>&1
+              # Mesa's software Vulkan driver (lavapipe) is what the app renders
+              # with under Xvfb. libxkbcommon0/xcb/x11 are pulled in by the
+              # package's own Depends (also on the deb target).
+              retry apt-get install -y -qq mesa-vulkan-drivers libvulkan1 libgl1 libegl1 libglx-mesa0 >/dev/null 2>&1
               apt-get install -y -qq /a/${pkg} >/dev/null 2>&1 || { echo 'FAIL: apt install failed'; exit 1; }
               ${GUI_ENV}
               thinkutils >/tmp/app.log 2>&1 &
@@ -491,6 +418,7 @@ for spec in "${TARGETS[@]}"; do
               set -u
               ${RETRY}
               retry dnf install -y -q xorg-x11-server-Xvfb ImageMagick xdotool xcompmgr procps-ng tesseract >/dev/null 2>&1
+              retry dnf install -y -q mesa-vulkan-drivers vulkan-loader mesa-libGL mesa-libEGL fontconfig xkbcommon libX11 libxcb wayland-libwayland-client >/dev/null 2>&1
               dnf install -y -q /a/${pkg} >/dev/null 2>&1 || { echo 'FAIL: dnf install failed'; exit 1; }
               ${GUI_ENV}
               thinkutils >/tmp/app.log 2>&1 &
@@ -510,11 +438,13 @@ for spec in "${TARGETS[@]}"; do
               ${RETRY}
               retry apt-get update -qq >/dev/null
               retry apt-get install -y -qq xvfb imagemagick x11-apps xdotool xcompmgr procps tesseract-ocr >/dev/null 2>&1
-              # An AppImage bundles WebKit and GTK but NOT the graphics stack --
-              # it expects the host to provide Mesa. A bare container has none,
-              # so without these it dies on libgbm.so.1 and the run tests an
-              # environment no user actually has. A real desktop always has them.
-              retry apt-get install -y -qq libgbm1 libgl1 libegl1 libglx-mesa0 mesa-vulkan-drivers >/dev/null 2>&1
+              # The AppImage carries the binary only; GPUI expects the host's
+              # xkbcommon, X11/xcb, Wayland, GL/EGL and Vulkan/Mesa runtime. A
+              # bare container has none, so install the same stack the .deb
+              # declares before extracting.
+              retry apt-get install -y -qq libxkbcommon0 libxkbcommon-x11-0 libx11-6 libxcb1 libwayland-client0 \
+                libvulkan1 mesa-vulkan-drivers libgl1 libegl1 libglx-mesa0 libgbm1 \
+                libfontconfig1 libssl3 >/dev/null 2>&1
               cd /tmp && cp /a/${pkg} app.AppImage && chmod +x app.AppImage
               ./app.AppImage --appimage-extract >/dev/null 2>&1 || { echo 'FAIL: AppImage extract failed'; exit 1; }
               ${GUI_ENV}

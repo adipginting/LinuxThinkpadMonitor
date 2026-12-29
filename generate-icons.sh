@@ -1,12 +1,12 @@
 #!/bin/bash
 
 # Icon Generation Script
-# Converts src/assets/logo.svg to all required icon formats for Tauri app
+# Converts assets/logo.svg to all required icon and tray formats
 
 set -e
 
-SOURCE_SVG="src/assets/logo.svg"
-ICON_DIR="src-tauri/icons"
+SOURCE_SVG="assets/logo.svg"
+ICON_DIR="icons"
 
 # Check if ImageMagick is installed
 if ! command -v convert &> /dev/null; then
@@ -85,10 +85,10 @@ fi
 if command -v python3 &> /dev/null; then
     python3 << 'PYEOF'
 from PIL import Image
-img = Image.open('src-tauri/icons/tray-icon-linux.png')
+img = Image.open('icons/tray-icon-linux.png')
 if img.mode != 'RGBA':
     img = img.convert('RGBA')
-img.save('src-tauri/icons/tray-icon-linux.png', 'PNG')
+img.save('icons/tray-icon-linux.png', 'PNG')
 PYEOF
 fi
 echo "Generated: $ICON_DIR/tray-icon-linux.png (32x32 RGBA)"

@@ -5,10 +5,60 @@ binary, a package-owned fan helper, and a polkit rule scoped to that helper.
 
 | Channel | Source | Helper path |
 | --- | --- | --- |
-| `.deb` / `.rpm` / AppImage | `npm run tauri build` | `/usr/local/bin` (self-installed) |
+| `.deb` / `.rpm` / AppImage | `scripts/package-linux.sh` | `/usr/lib/thinkutils/` |
 | AUR | `packaging/aur/PKGBUILD` | `/usr/lib/thinkutils/` |
 | COPR | `packaging/copr/thinkutils.spec` | `%{_libexecdir}/thinkutils/` |
 | PPA | `packaging/ppa/debian/` | `/usr/lib/thinkutils/` |
+
+The application is a native **GPUI** desktop app built with plain `cargo` from
+the repository root (`Cargo.toml`, `src/main.rs`). There is no Tauri CLI,
+bundler, WebView or npm build step. `package.json` remains for documentation
+and lint tooling only (`npm ci && npm run docs:build`).
+
+## Native Linux runtime dependencies
+
+GPUI links the display/input/render stack directly, so every package format
+declares the same runtime set (and the CI/packaging build installs the matching
+development headers):
+
+| Purpose | Debian/Ubuntu | Fedora/RPM | Arch |
+| --- | --- | --- | --- |
+| Keyboard | `libxkbcommon0`, `libxkbcommon-x11-0` | `xkbcommon`, `libxkbcommon-x11` | `libxkbcommon` |
+| X11 | `libx11-6`, `libxcb1` | `libX11`, `libxcb` | `libx11`, `libxcb` |
+| Wayland | `libwayland-client0` | `wayland-libwayland-client` | `wayland` |
+| Vulkan / Mesa | `libvulkan1`, `mesa-vulkan-drivers`, `libgl1`, `libegl1` | `vulkan-loader`, `mesa-vulkan-drivers`, `mesa-libGL`, `mesa-libEGL` | `vulkan-icd-loader`, `mesa` |
+| Fonts | `libfontconfig1` | `fontconfig` | `fontconfig` |
+| TLS (Drive sync) | `libssl3` (auto) | `openssl-libs` | `openssl` |
+
+Development headers used at build time: `libxkbcommon-dev`,
+`libxkbcommon-x11-dev`, `libx11-dev`, `libxcb1-dev`, `libwayland-dev`,
+`libfontconfig1-dev`, `libgl1-mesa-dev`, `libegl1-mesa-dev`, `libvulkan-dev`,
+`libssl-dev` (Debian names; RPM equivalents are the `pkgconfig(...)` entries
+in `packaging/copr/thinkutils.spec`).
+
+## Local packages
+
+```bash
+./scripts/package-linux.sh            # .deb, .rpm, AppImage into target/package/
+FORMATS=deb ./scripts/upgrade.sh      # build the .deb and install it
+```
+
+`scripts/package-linux.sh` also honours `FORMATS="deb rpm appimage"` to build a
+subset. An AppImage needs `appimagetool` (or `mksquashfs` plus `APPIMAGE_RUNTIME`
+pointing at a type-2 runtime stub); the CI and release workflows fetch
+`appimagetool` into `/usr/local/bin` when it is not packaged.
+
+The artifact names are `thinkutils_${V}_${DEB_ARCH}.deb`,
+`thinkutils-${V}.${RPM_ARCH}.rpm` and `thinkutils_${V}_${APPIMAGE_ARCH}.AppImage`
+(deb: amd64/arm64, rpm: x86_64/aarch64, AppImage: amd64 on x86_64 and aarch64 on
+ARM — matching `tests/release_asset_names.rs`). `release.yml` still applies the
+same final names after building on the glibc 2.35 floor (`ubuntu:22.04`
+container on native x86_64 and aarch64 runners).
+
+The AppImage contains the binary plus desktop/icon metadata and an `AppRun`;
+it does **not** bundle Mesa/Vulkan/X11/xkbcommon/fontconfig libraries. Those
+come from the host, and `scripts/test-gui-packages-docker.sh` installs them
+(the same list as the `.deb` Depends) before extracting and launching it.
 
 ## Generated files
 
@@ -16,10 +66,10 @@ binary, a package-owned fan helper, and a polkit rule scoped to that helper.
 are **generated from the Rust source**, not written by hand:
 
 ```bash
-cd src-tauri && cargo run --example gen-packaging -- ../packaging
+cargo run --example gen-packaging -- packaging
 ```
 
-`src-tauri/tests/packaging.rs` fails if the committed copies drift. That matters
+`tests/packaging.rs` fails if the committed copies drift. That matters
 because the drift is silent: a polkit rule naming a path the helper is not
 installed at grants nothing while looking correct, and the app falls back to a
 password prompt that reads like a permissions problem.
@@ -36,14 +86,22 @@ dput ppa:vietanhng/thinkutils build/ppa/thinkutils_*_source.changes
 
 Things worth knowing before touching it:
 
-- **npm is not a build dependency.** `tauri.conf.json` has no `beforeBuildCommand`
-  and `frontendDist` is a directory of static files. Vendoring a JS dependency
-  tree deterministically is the hardest part of packaging a typical Tauri app,
-  and this one avoids it entirely. Adding a bundler would change that.
-- **The vendor tree is ~855 MB, ~77 MB compressed.** About three quarters is
-  Windows-only crates. Deleting them looks like an easy win and **does not work** —
-  cargo requires a vendored source for every crate in `Cargo.lock`, including
-  platform-gated ones it never compiles. This was tested directly.
+- **npm is not a build dependency.** The UI is native GPUI (Rust): there is no
+  JavaScript frontend build step, no bundler and no `node_modules` to vendor.
+  Adding a bundler or webview would change that.
+- **The vendor tree is large** (most of it non-Linux crates). Deleting non-Linux
+  crates looks like an easy win and **does not work** — cargo requires a
+  vendored source for every crate in `Cargo.lock`, including platform-gated
+  ones it never compiles. This was tested directly.
+- **Toolchain floor.** The root `rust-toolchain.toml` pins `1.100.1`; GPUI 0.3
+  uses edition 2024 and several locked crates require rustc 1.89–1.95. Noble's
+  default 1.75 and its `rustc-1.83` package are both too old, and resolute's
+  1.93 may be too old for the current dependency tree. `build-ppa-source.sh`
+  still emits the existing versioned Build-Depends template, so a noble upload
+  will fail at compile time until a sufficiently new toolchain is backported or
+  the crates are pin-adjusted — verify before a PPA upload.
+- Pass a suitable Rust toolchain to the builder through the Debian rules template;
+  the locked GPUI tree must compile with the series' rustc before upload.
 - **One `.orig` tarball per version**, shared by every series. Two runs producing
   byte-different tarballs for the same version get the second rejected. Hence the
   fixed mtime, sorted entries and single-threaded `xz` — `xz -T0` is not
@@ -56,8 +114,9 @@ Things worth knowing before touching it:
 
 `noble`, `resolute`, `stonking`.
 
-`noble`'s default rustc is 1.75, which cannot parse a v4 `Cargo.lock`, so it
-builds against the archive's versioned `rustc-1.83`/`cargo-1.83`.
+`noble`'s default rustc is 1.75, which cannot parse a v4 `Cargo.lock`, and the
+archive's versioned `rustc-1.83` is below the GPUI 0.3 dependency tree's
+minimum (see the toolchain floor note above).
 
 **jammy (22.04) is deliberately excluded**, and not for toolchain reasons: it
 ships polkit 0.105, whose JavaScript rules engine Debian and Ubuntu patched out.
@@ -112,9 +171,13 @@ agent entirely, so the preset is never consulted and signing fails headless with
 
 ## Version bumps
 
-One command covers all seven declarations:
+Check or update every declaration together with `scripts/bump-version.sh`.
+It covers `package.json`, both `package-lock.json` version fields, root
+`Cargo.toml`, the `thinkutils` entry in `Cargo.lock`, and the AUR and COPR
+manifests. Run `cargo check` after a bump and commit the refreshed lockfile.
 
 ```bash
+./scripts/bump-version.sh --check
 ./scripts/bump-version.sh 0.1.11
 ```
 

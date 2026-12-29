@@ -20,7 +20,7 @@
 set -euo pipefail
 
 PROFILE_NAME=""
-OUT_ROOT="src-tauri/tests/fixtures/hardware"
+OUT_ROOT="tests/fixtures/hardware"
 
 while [ $# -gt 0 ]; do
     case "$1" in

@@ -1,89 +1,69 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance when working with this repository.
 
-## Build & Development Commands
-
-```bash
-# Development
-npm run tauri dev              # Run with hot reload + Rust debug build
-
-# Build
-npm run tauri build            # Production build (.deb, .rpm, .AppImage)
-cargo check                    # Quick Rust compile check (from src-tauri/)
-cargo test                     # Run Rust unit tests (from src-tauri/)
-
-# Linting & Formatting
-npm run lint                   # Run all linters (ESLint, Stylelint, HTMLHint)
-npm run lint:fix               # Auto-fix linting issues
-npm run format                 # Format with Prettier
-npm run validate               # Lint + format check (run before committing)
-```
-
-Pre-commit hooks (Husky + lint-staged) run linters automatically on staged files.
-
-## Version Bumping
-
-Version must be updated in all 4 files before release:
-- `package.json` — `"version": "X.Y.Z"`
-- `package-lock.json` — `"version": "X.Y.Z"` (2 occurrences at top)
-- `src-tauri/Cargo.toml` — `version = "X.Y.Z"`
-- `src-tauri/tauri.conf.json` — `"version": "X.Y.Z"`
-
-After committing, tag with `git tag vX.Y.Z` and push the tag — the GitHub Actions workflow builds and publishes release artifacts automatically.
-
-After version bump, also run `cargo check` from `src-tauri/` to update `Cargo.lock`, and include it in the commit.
-
-## Local Build & Install
+## Build and development
 
 ```bash
-./scripts/upgrade.sh          # Build + install .deb in one step
+cargo build                              # Native GPUI app (X11/Wayland)
+cargo run -- --view home                 # Launch one of the nine views
+cargo check                              # Fast Rust compile check
+cargo test                               # Library, binary and integration tests
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+./scripts/package-linux.sh               # Native .deb, .rpm and AppImage staging
+./scripts/upgrade.sh                     # Build and install the .deb
+npm ci && npm run validate               # Documentation lint and formatting
 ```
+
+Linux development needs the GPUI runtime stack: X11/xkbcommon/XCB, Wayland,
+fontconfig, OpenSSL, EGL/Vulkan and Mesa VA drivers. The rustc version is pinned
+in `rust-toolchain.toml`. Packaging requires `cargo-deb`, `rpmbuild` and
+AppImage tooling as documented in `docs/development/packaging.md`.
+
+## Version bumping
+
+Update all declarations together with `./scripts/bump-version.sh X.Y.Z`, or
+check them with `./scripts/bump-version.sh --check`. This covers `package.json`,
+both `package-lock.json` version fields, root `Cargo.toml`, the `thinkutils`
+entry in `Cargo.lock`, and the AUR/COPR package manifests. Run `cargo check` to
+refresh `Cargo.lock` after editing the manifest. Tag a release as `vX.Y.Z`
+only after the version check and test suite pass.
 
 ## Architecture
 
-**Tauri v2 app** with Rust backend and vanilla JavaScript frontend (no framework).
+**Native GPUI desktop app** over the shared Rust `thinkutils_lib` hardware
+service library. There is no webview, Tauri runtime, or JavaScript UI. The
+documentation site in `docs/` still uses VitePress.
 
-### Backend (`src-tauri/src/`)
+- `src/main.rs` — command-line entry, GPUI window and single-instance handoff.
+- `src/ui/` — shell, polling/state, the nine operator views, dialogs and
+  asynchronous action dispatch. All hardware I/O runs off the paint thread.
+- `src/widgets.rs`, `src/theme.rs`, `src/input.rs` — native controls, focused
+  keyboard access, theme and inline text editing.
+- `src/desktop.rs`, `src/tray.rs` — desktop integration and session tray.
+- `src/fan_curve.rs`, `src/fan_control.rs` — serialized cooling control,
+  watchdog re-arming, auto restoration and fan helper permissions.
+- `src/settings.rs` — compatible, atomic JSON persistence. Unknown keys are
+  preserved, and unreadable files are not overwritten.
+- `src/permissions.rs`, `src/battery.rs`, `src/performance.rs`,
+  `src/monitor.rs`, `src/security.rs`, `src/sync.rs`, `src/mcp.rs` — shared
+  system features, also loaded by the tests and examples.
 
-All Tauri commands return `ApiResponse<T> { success, data, error }` for consistent error handling. System operations requiring root use **pkexec** (PolicyKit) — the app itself runs unprivileged.
+## Permission model
 
-Key modules:
-- **fan_control.rs** — Manual fan speed via `/proc/acpi/ibm/fan`, permission checks, polkit rule installation
-- **fan_curve.rs** — Temperature-based auto fan control with a background task (runs every 2s). Uses `FanCurveState` (Arc<Mutex>) shared state. Falls back to pkexec only when polkit rule is installed (to avoid dialog spam from background task)
-- **permissions.rs** — Broader permission setup for sysfs files (CPU governor, battery thresholds). Separate from fan permissions
-- **battery.rs** — Reads `/sys/class/power_supply/BAT0|BAT1/`
-- **performance.rs** — CPU governor, turbo boost, power profiles via sysfs
-- **monitor.rs** — System stats (CPU, memory, disk, network, processes)
-- **sync.rs** — Google OAuth2 + Drive-based settings backup/restore
-- **security.rs** — ClamAV integration
-- **settings.rs** — Persistent storage via tauri-plugin-store (JSON)
+System changes run unprivileged. Root operations require `pkexec` and the
+validated helper installed by `permissions.rs::setup_permissions()`; its tight
+polkit rule permits only that helper. Sysfs permissions reset on reboot and
+are non-critical. Permission checks use the installed helper, not root-only
+polkit files. Performance settings are not applied automatically at startup.
+Fan settings are restored only when access is already configured.
 
-### Frontend (`src/js/`)
-
-- **app.js** — Initialization entry point, sets up all views and permissions
-- **state.js** — Simple centralized state object (current mode, intervals, locks)
-- **dom.js** — Cached DOM element references (avoids repeated getElementById)
-- **navigation.js** — View routing via sidebar `data-feature` attributes
-- **settingsManager.js** — Load/save/apply settings coordination
-- **fanCurve.js** — Canvas-based interactive curve editor with draggable points
-- **views/** — One JS file per feature (fan.js, battery.js, performance.js, etc.)
-
-### Communication Pattern
-
-Frontend calls backend via `window.__TAURI__.core.invoke('command', {args})`. Backend pushes async updates via `app.emit_to("main", "event-name", payload)` — used by the fan curve background task to send temperature/level updates and permission errors.
-
-### Permission Model
-
-One unified setup (`permissions.rs::setup_permissions()`) handles everything in a single pkexec call:
-- Installs a dedicated fan helper at `/usr/local/bin/thinkutils-fan-control` (validates commands, persists across reboots)
-- Installs a tight polkit rule at `/etc/polkit-1/rules.d/50-thinkutils.rules` (only allows the helper, not arbitrary bash)
-- Sets sysfs file permissions for CPU/battery control (resets on reboot but non-critical)
-
-Permission checks use `Path::exists()` on the **helper binary** only — the polkit rules directory is root-only so the rule file can't be checked by non-root users.
-
-Performance settings (CPU governor, turbo boost) are NOT auto-applied on startup to avoid pkexec password prompts. Fan settings are only restored if the helper is already installed.
+`permissions.rs` is the authority for helper and polkit paths, and
+`tests/packaging.rs` checks every package format against it. Regenerate the
+derived files with `cargo run --example gen-packaging -- packaging` after
+changing those definitions.
 
 ## Rules
 
-- Never add Claude as co-author in git commits.
+- Never add Claude as a co-author in git commits.

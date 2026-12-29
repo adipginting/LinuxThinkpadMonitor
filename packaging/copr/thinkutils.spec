@@ -16,14 +16,27 @@ Source0:        %{url}/archive/refs/tags/v%{version}.tar.gz#/ThinkUtils-%{versio
 BuildRequires:  cargo
 BuildRequires:  rust
 BuildRequires:  gcc
-BuildRequires:  pkgconfig(webkit2gtk-4.1)
-BuildRequires:  pkgconfig(gtk+-3.0)
-BuildRequires:  pkgconfig(ayatana-appindicator3-0.1)
-BuildRequires:  pkgconfig(librsvg-2.0)
+# GPUI links the native display/rendering stack directly (X11 + Wayland,
+# xkbcommon, Vulkan loader, fontconfig, OpenSSL). No webview toolkit.
+BuildRequires:  pkgconfig(xkbcommon)
+BuildRequires:  pkgconfig(xkbcommon-x11)
+BuildRequires:  pkgconfig(xcb)
+BuildRequires:  pkgconfig(x11)
+BuildRequires:  pkgconfig(fontconfig)
 BuildRequires:  pkgconfig(openssl)
 BuildRequires:  desktop-file-utils
 
-Requires:       webkit2gtk4.1
+Requires:       xkbcommon
+Requires:       libxkbcommon-x11
+Requires:       libX11
+Requires:       libxcb
+Requires:       wayland-libwayland-client
+Requires:       vulkan-loader
+Requires:       mesa-vulkan-drivers
+Requires:       mesa-libGL
+Requires:       mesa-libEGL
+Requires:       fontconfig
+Requires:       openssl-libs
 Requires:       polkit
 
 Recommends:     lm_sensors
@@ -51,16 +64,15 @@ a narrow polkit rule; the application itself runs unprivileged.
 %autosetup -n ThinkUtils-%{version}
 
 %build
-# Plain cargo, not `tauri build`: the bundler downloads linuxdeploy and emits
-# .deb/.AppImage artifacts that are meaningless inside an RPM build.
-cd src-tauri && cargo build --release
+# Plain cargo: no Tauri bundler, no linuxdeploy download at build time.
+cargo build --release --locked
 
 %install
-install -Dpm0755 src-tauri/target/release/thinkutils %{buildroot}%{_bindir}/thinkutils
+install -Dpm0755 target/release/thinkutils %{buildroot}%{_bindir}/thinkutils
 
 # %{_libexecdir} is the canonical Fedora home for an internal helper that must
 # not be on $PATH. NEVER /usr/local -- forbidden by the packaging guidelines.
-# Matches HELPER_CANDIDATES[1] in src-tauri/src/fan_control.rs.
+# Matches HELPER_CANDIDATES[1] in src/fan_control.rs.
 install -Dpm0755 packaging/helper/thinkutils-fan-control \
     %{buildroot}%{_libexecdir}/thinkutils/thinkutils-fan-control
 
@@ -68,7 +80,7 @@ install -Dpm0644 packaging/polkit/50-thinkutils.rules \
     %{buildroot}%{_datadir}/polkit-1/rules.d/50-thinkutils.rules
 
 desktop-file-install --dir=%{buildroot}%{_datadir}/applications thinkutils.desktop
-install -Dpm0644 src-tauri/icons/128x128.png \
+install -Dpm0644 icons/128x128.png \
     %{buildroot}%{_datadir}/icons/hicolor/128x128/apps/thinkutils.png
 
 %files

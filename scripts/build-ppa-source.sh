@@ -7,11 +7,11 @@
 # plus a .cargo/config.toml redirect achieves.
 #
 # The part that is NOT hard, and is worth stating because it usually is: npm is
-# not a build dependency here. tauri.conf.json has no beforeBuildCommand and
-# frontendDist points at a directory of static files, so there is no bundler and
-# no node_modules to vendor. Vendoring a JS dependency tree deterministically is
-# the single most painful part of packaging a typical Tauri app, and this one
-# sidesteps it entirely. Do not add a bundler without re-reading this.
+# not a build dependency here. The UI is native GPUI (Rust); there is no
+# JavaScript frontend build step, no bundler and no node_modules to vendor.
+# Vendoring a JS dependency tree deterministically is the single most painful
+# part of packaging a webview app, and this one sidesteps it entirely. Do not
+# add a bundler without re-reading this.
 #
 # Usage:
 #   scripts/build-ppa-source.sh                      # all default series
@@ -30,9 +30,17 @@ REPO_ROOT="$(pwd)"
 # Ubuntu series to build for, and why these:
 #
 #   noble    24.04 LTS -- where most users are. Its DEFAULT rustc is 1.75, which
-#            cannot even parse a v4 Cargo.lock, but the archive also carries
-#            versioned rustc-1.83/cargo-1.83, so it is reachable.
-#   resolute 26.04 LTS -- rustc 1.93, no special handling needed.
+#            cannot parse a v4 Cargo.lock; the archive's rustc-1.83 is also too
+#            old for GPUI 0.3 / the current dependency tree (edition 2024, and
+#            crates requiring rustc 1.91-1.95; the repository pins 1.100.1 in
+#            rust-toolchain.toml). A noble source upload therefore needs a
+#            backported toolchain; see docs/development/packaging.md. The
+#            generated Build-Depends still names rustc-1.83 so a builder fails
+#            with a clear "unsupported rustc" error rather than silently
+#            picking 1.75.
+#   resolute 26.04 LTS -- rustc 1.93; the current dependency tree declares
+#            rust-version up to 1.95 (see rust-toolchain.toml), so verify the
+#            archive toolchain before uploading.
 #   stonking 26.10.
 #
 # jammy (22.04) is deliberately absent, and NOT because of the toolchain: it
@@ -92,16 +100,16 @@ git archive HEAD | tar -x -C "$SRCDIR"
 # --- 2. Vendor the Rust dependencies --------------------------------------
 echo "==> Vendoring cargo dependencies (this is the offline-build requirement)"
 (
-    cd "${SRCDIR}/src-tauri"
+    cd "${SRCDIR}"
     mkdir -p .cargo
     cargo vendor --versioned-dirs --locked vendor > .cargo/config.toml
 )
-VENDOR_MB=$(du -sm "${SRCDIR}/src-tauri/vendor" | cut -f1)
-echo "    vendored: ${VENDOR_MB} MB (~77 MB in the compressed tarball)"
+VENDOR_MB=$(du -sm "${SRCDIR}/vendor" | cut -f1)
+echo "    vendored: ${VENDOR_MB} MB (compressed in the .orig tarball)"
 
-# About three quarters of that is Windows-only crates -- windows-*, winapi-*,
-# webview2-com-sys -- in a package that only ever builds for Linux. Deleting
-# them looks like an easy 73% saving and DOES NOT WORK: cargo requires a
+# About three quarters of that is non-Linux crates (windows, macOS-only
+# accesskit/wgpu backends) in a package that only ever builds for Linux.
+# Deleting them looks like an easy saving and DOES NOT WORK: cargo requires a
 # vendored source for every crate in Cargo.lock, including platform-gated ones
 # it will never compile. Tested directly; `cargo check --offline` fails resolving
 # chrono once they are gone. Do not retry it.

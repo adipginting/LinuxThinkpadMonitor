@@ -32,7 +32,7 @@ The ID is supplied at build time, not committed:
 
 ```bash
 THINKUTILS_GOOGLE_CLIENT_ID="YOUR_CLIENT_ID.apps.googleusercontent.com" \
-  npm run tauri build
+  cargo build --release
 ```
 
 ::: warning There is no client secret, deliberately

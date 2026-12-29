@@ -1,6 +1,6 @@
 # Icon Generation
 
-All application icons are generated from a single source file: `src/assets/logo.svg`
+All application icons are generated from a single source file: `assets/logo.svg`
 
 ## Prerequisites
 
@@ -20,7 +20,7 @@ brew install imagemagick inkscape
 ./generate-icons.sh
 ```
 
-This generates all icons into `src-tauri/icons/`:
+This generates all icons into `icons/` (including the tray variants):
 
 | Icon | Size | Purpose |
 |------|------|---------|
@@ -38,6 +38,6 @@ This generates all icons into `src-tauri/icons/`:
 
 ## Updating the Logo
 
-1. Edit `src/assets/logo.svg`
+1. Edit `assets/logo.svg`
 2. Run `./generate-icons.sh`
 3. All icons regenerate automatically

@@ -40,8 +40,9 @@ chmod +x thinkutils_*.AppImage
 ```
 :::
 
-Use `apt install ./file.deb` rather than `dpkg -i` — `apt` pulls in the WebKit and
-GTK libraries the app needs, and `dpkg` leaves you resolving them by hand.
+Use `apt install ./file.deb` rather than `dpkg -i` — `apt` pulls in the Mesa/Vulkan,
+xkbcommon, X11/xcb, Wayland and fontconfig libraries the native GPUI app needs,
+and `dpkg` leaves you resolving them by hand.
 
 ## 2. Enable fan control in the kernel
 

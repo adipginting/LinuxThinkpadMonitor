@@ -68,13 +68,9 @@ jobs:
       - run: npm run validate
 
   # fmt, clippy and test share one job because they share one compilation and one
-  # cache; splitting them pays the webkit2gtk build three times for no extra signal.
+  # cache; splitting them pays the GPUI build three times for no extra signal.
   rust:
     runs-on: ubuntu-24.04
-    defaults:
-      run:
-        # Not a workspace: the manifest lives under src-tauri/.
-        working-directory: src-tauri
     steps:
       - uses: actions/checkout@v7
 
@@ -86,19 +82,17 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          # The manifest is not at the repo root, so the action must be told where
-          # the crate lives or it caches nothing and recompiles Tauri every run.
-          workspaces: src-tauri
+          workspaces: .
 
-      # Required even for clippy and test: the tauri crate links the GTK3 WebKit
-      # stack at build time, so nothing compiles without these.
-      - name: Install Tauri Linux dependencies
-        working-directory: .
+      # Required even for clippy and test: GPUI links the native Linux display,
+      # input and font stack at build time, so nothing compiles without these.
+      - name: Install GPUI Linux dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev patchelf
+            libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxcb1-dev \
+            libwayland-dev libfontconfig1-dev libssl-dev libgl1-mesa-dev \
+            libegl1-mesa-dev libvulkan-dev mesa-vulkan-drivers pkg-config
 
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets -- -D warnings
@@ -125,7 +119,6 @@ jobs:
       # red is a job everyone stops reading -- at which point the NEXT advisory,
       # the one that matters, goes unnoticed too.
       - name: cargo audit
-        working-directory: src-tauri
         run: cargo audit
 
   # ThinkUtils tells users which packages to install and which commands to run.
@@ -159,7 +152,7 @@ jobs:
           drifted=0
           for name in "${!images[@]}"; do
             image="${images[$name]}"
-            fixture="src-tauri/tests/fixtures/os-release/$name"
+            fixture="tests/fixtures/os-release/$name"
 
             if ! docker pull -q "$image" >/dev/null 2>&1; then
               echo "::warning::could not pull $image - skipping $name"
@@ -195,15 +188,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
-      - name: Install Tauri Linux dependencies
+          workspaces: .
+      - name: Install GPUI Linux dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev patchelf
+            libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxcb1-dev \
+            libwayland-dev libfontconfig1-dev libssl-dev libgl1-mesa-dev \
+            libegl1-mesa-dev libvulkan-dev mesa-vulkan-drivers pkg-config
       - name: Run distro detection tests
-        working-directory: src-tauri
         run: cargo test --test distro_detection
 
   # ThinkUtils reads /proc/acpi/ibm/fan and a spread of /sys paths that exist on
@@ -223,13 +216,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
-      - name: Install Tauri Linux dependencies
+          workspaces: .
+      - name: Install GPUI Linux dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev patchelf
+            libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxcb1-dev \
+            libwayland-dev libfontconfig1-dev libssl-dev libgl1-mesa-dev \
+            libegl1-mesa-dev libvulkan-dev mesa-vulkan-drivers pkg-config
 
       - name: No captured profile may carry identifying values
         run: |
@@ -238,12 +232,12 @@ jobs:
           # under pipefail that propagates and kills the step. Without it this
           # check fails in exactly the case it is meant to pass -- clean fixtures.
           leaks=$(grep -rIn -iE 'serial|uuid|asset|([0-9a-f]{2}:){5}[0-9a-f]{2}' \
-            src-tauri/tests/fixtures/hardware/ 2>/dev/null \
+            tests/fixtures/hardware/ 2>/dev/null \
             | grep -iv 'redacted' | wc -l) || true
 
           if [ "${leaks:-0}" -ne 0 ]; then
             echo "::error::a hardware profile contains unredacted identifying values"
-            grep -rIn -iE 'serial|uuid|asset' src-tauri/tests/fixtures/hardware/ \
+            grep -rIn -iE 'serial|uuid|asset' tests/fixtures/hardware/ \
               | grep -iv redacted | head || true
             exit 1
           fi
@@ -254,11 +248,11 @@ jobs:
       - name: Verify the redaction check detects a planted leak
         run: |
           set -euo pipefail
-          planted=src-tauri/tests/fixtures/hardware/.leak-canary
+          planted=tests/fixtures/hardware/.leak-canary
           printf 'POWER_SUPPLY_SERIAL_NUMBER=ABC123XYZ\n' > "$planted"
 
           leaks=$(grep -rIn -iE 'serial|uuid|asset' \
-            src-tauri/tests/fixtures/hardware/ 2>/dev/null \
+            tests/fixtures/hardware/ 2>/dev/null \
             | grep -iv 'redacted' | wc -l) || true
           rm -f "$planted"
 
@@ -269,15 +263,14 @@ jobs:
           echo "OK: redaction check caught the planted leak (${leaks} match(es))"
 
       - name: Run hardware profile tests
-        working-directory: src-tauri
         run: cargo test --test hardware_profiles
 
   # Everything above proves the code COMPILES and LINTS. Not one job has ever
-  # started the application. A Tauri binary can pass every check in this file and
-  # still die on launch with a dlopen panic for a library the .deb forgot to
-  # depend on, or come up showing an empty window because the frontend never
-  # mounted. The only assertion that catches that is installing the real package
-  # and looking at the real pixels.
+  # started the application. A GPUI binary can pass every check in this file and
+  # still die on launch because the .deb forgot a Vulkan/xkbcommon/xcb library,
+  # or come up showing an empty window because the software renderer failed.
+  # The only assertion that catches that is installing the real package and
+  # looking at the real pixels.
   #
   # It runs in a container with no ThinkPad hardware, which is the point: it
   # proves the app starts, renders its full UI, and degrades cleanly when
@@ -298,12 +291,10 @@ jobs:
   # (free for public repos), while ubuntu:22.04 -- a multi-arch image -- keeps
   # the floor at 2.35 on both.
   #
-  # NOT cross-compiled, deliberately. Tauri's bundlers infer the architecture
-  # from the build host and declare none in the manifest, so `--target
-  # aarch64-...` would stage host artifacts under an aarch64 name and ship an
-  # x86_64 binary in an arm64 package. No QEMU either: emulating a WebKit GUI is
-  # slow and fails on graphics paths no real user touches, so a red result would
-  # be uninformative.
+  # NOT cross-compiled, deliberately. Each leg builds natively on its runner so
+  # the package architecture is declared by scripts/package-linux.sh rather than
+  # inferred. No QEMU either: emulating a software-Vulkan GUI is slow and fails on
+  # graphics paths no real user touches, so a red result would be uninformative.
   bundle:
     needs: [rust, frontend]
     runs-on: ${{ matrix.runner }}
@@ -333,9 +324,11 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             ca-certificates curl file git jq pkg-config build-essential \
-            libssl-dev rpm xz-utils sudo binutils \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev patchelf xdg-utils
+            libssl-dev rpm xz-utils sudo binutils dpkg-dev cpio fakeroot \
+            squashfs-tools xdg-utils \
+            libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxcb1-dev \
+            libwayland-dev libfontconfig1-dev libgl1-mesa-dev libegl1-mesa-dev \
+            libvulkan-dev mesa-vulkan-drivers
           git config --global --add safe.directory "${GITHUB_WORKSPACE}"
 
       # The arch axis is only worth having if it is real. If GitHub renames or
@@ -354,35 +347,37 @@ jobs:
           echo "confirmed ${actual}"
 
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: .
           # Explicit even though the action folds the matrix into its own key: an
           # x86_64 cache restored into an aarch64 build poisons target/ with
           # foreign object files, and the link error that follows points nowhere
           # near the cause.
           key: ${{ matrix.arch }}
 
-      - run: npm ci
-
       - name: Build the real packages
-        # linuxdeploy is itself an AppImage and mounts via FUSE, which a container
-        # does not have. Without this the bundle step dies on a fuse error AFTER
-        # the .deb and .rpm have already built.
+        # Plain cargo + scripts/package-linux.sh (deb, rpm, AppImage). No Tauri
+        # bundler, no linuxdeploy download, no npm build step.
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
-        run: npm run tauri build
+        run: |
+          set -euo pipefail
+          if ! command -v appimagetool >/dev/null 2>&1; then
+            arch="$(uname -m)"
+            curl -fsSL -o /usr/local/bin/appimagetool \
+              "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${arch}.AppImage"
+            chmod +x /usr/local/bin/appimagetool
+          fi
+          ./scripts/package-linux.sh
 
       - name: Confirm the glibc floor
         run: |
           set -euo pipefail
           # The whole reason this job runs in a container. Report a floor breach
           # here rather than letting a user discover it as a broken download.
-          floor=$(objdump -T src-tauri/target/release/thinkutils \
+          floor=$(objdump -T target/release/thinkutils \
             | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -uV | tail -1)
           echo "highest glibc symbol required: ${floor}"
           case "${floor}" in
@@ -398,25 +393,21 @@ jobs:
         with:
           name: packages-${{ matrix.arch }}
           path: |
-            src-tauri/target/release/bundle/deb/*.deb
-            src-tauri/target/release/bundle/rpm/*.rpm
-            src-tauri/target/release/bundle/appimage/*.AppImage
+            target/package/*.deb
+            target/package/*.rpm
+            target/package/*.AppImage
           retention-days: 7
 
   # Everything above proves the code COMPILES. Not one job starts the app. A
-  # Tauri binary can pass every check here and still die on launch with a dlopen
-  # panic, or come up showing an empty window because the frontend never mounted.
+  # GPUI binary can pass every check here and still die on launch because a
+  # Vulkan/xkbcommon/xcb library is missing from the package, or come up showing
+  # an empty window because the software renderer failed.
   #
   # Run on both arches, and NOT with a thinner arm64 leg. The whole point of the
   # arm64 rows is to catch a distro/arch interaction, which is exactly what a
-  # reduced matrix would be most likely to miss.
-  #
-  # This is also where arm64 is genuinely proven rather than assumed.
-  # JavaScriptCore has its own arm64 JIT, so "the native shell paints but the JS
-  # never runs" is an arch-specific failure mode -- and a screenshot of it looks
-  # like a working window. The OCR step is what distinguishes them: a blank-but-
-  # styled window still has hundreds of distinct colours, and only the absence of
-  # rendered TEXT gives it away.
+  # reduced matrix would be most likely to miss. The OCR step distinguishes a
+  # rendered UI from a blank-but-styled window (which still has hundreds of
+  # distinct colours) by requiring rendered text labels.
   gui-launch:
     needs: bundle
     runs-on: ${{ matrix.runner }}
@@ -446,17 +437,16 @@ jobs:
           name: packages-${{ matrix.arch }}
           path: artifacts
 
-      # The script expects Tauri's bundle layout, not a flat artifact directory.
-      - name: Restore the bundle layout
+      # The script reads scripts/package-linux.sh's target/package layout, not a
+      # nested artifact directory.
+      - name: Restore the package layout
         run: |
           set -euo pipefail
-          for kind in deb rpm appimage; do
-            mkdir -p "src-tauri/target/release/bundle/${kind}"
-          done
-          find artifacts -name '*.deb'      -exec mv {} src-tauri/target/release/bundle/deb/ ';'
-          find artifacts -name '*.rpm'      -exec mv {} src-tauri/target/release/bundle/rpm/ ';'
-          find artifacts -name '*.AppImage' -exec mv {} src-tauri/target/release/bundle/appimage/ ';'
-          find src-tauri/target/release/bundle -type f -print
+          mkdir -p target/package
+          find artifacts -name '*.deb'      -exec mv {} target/package/ ';'
+          find artifacts -name '*.rpm'      -exec mv {} target/package/ ';'
+          find artifacts -name '*.AppImage' -exec mv {} target/package/ ';'
+          find target/package -type f -print
 
       - name: Launch-test the packages in clean containers
         run: scripts/test-gui-packages-docker.sh

@@ -19,19 +19,15 @@ jobs:
   # Two architectures, built NATIVELY on their own runner.
   #
   # `runs-on` picks the CPU, `container` pins the glibc floor -- separate
-  # concerns, and separating them is what fixes the long-standing note here.
-  # Tauri's deb bundler reads the floor off the BUILD HOST, so building on 24.04
-  # (glibc 2.39) emits a package declaring libc6 (>= 2.39), which apt then
-  # refuses on Ubuntu 22.04 (2.35) and Debian 12 (2.36). That was previously
-  # pinned by staying on the `ubuntu-22.04` runner label, which GitHub is
-  # deprecating; `container: ubuntu:22.04` makes the floor ours to choose rather
-  # than GitHub's to withdraw, and works identically on both arches because the
-  # image is multi-arch.
+  # concerns. The binary's glibc requirement is read off the BUILD HOST, so
+  # building on 24.04 (glibc 2.39) emits a binary requiring libc6 >= 2.39, which
+  # refuses to run on Ubuntu 22.04 (2.35) and Debian 12 (2.36). `container:
+  # ubuntu:22.04` makes the floor ours to choose rather than GitHub's to
+  # withdraw, and works identically on both arches because the image is
+  # multi-arch.
   #
-  # NOT cross-compiled: Tauri's bundlers infer the architecture from the build
-  # host and declare none in the manifest, so `--target aarch64-...` would stage
-  # host artifacts under an aarch64 name and ship an x86_64 binary in an arm64
-  # package.
+  # NOT cross-compiled: each leg builds natively and scripts/package-linux.sh
+  # declares the package architecture from the host arch.
   build:
     needs: ci
     runs-on: ${{ matrix.runner }}
@@ -59,9 +55,11 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             ca-certificates curl wget file git jq pkg-config build-essential \
-            libssl-dev rpm xz-utils sudo binutils \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev patchelf xdg-utils
+            libssl-dev rpm xz-utils sudo binutils dpkg-dev cpio fakeroot \
+            squashfs-tools xdg-utils \
+            libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxcb1-dev \
+            libwayland-dev libfontconfig1-dev libgl1-mesa-dev libegl1-mesa-dev \
+            libvulkan-dev mesa-vulkan-drivers
           git config --global --add safe.directory "${GITHUB_WORKSPACE}"
 
       # If GitHub renames or withdraws the arm label, `runs-on` falls back and
@@ -80,31 +78,31 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: '22'
-
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
-          # An x86_64 cache restored into an aarch64 build poisons target/ with
-          # foreign objects, and the resulting link error points nowhere near it.
+          workspaces: .
+          # An x86_64 cache restored into aarch64 poisons target/ with foreign
+          # objects, and the resulting link error points nowhere near it.
           key: ${{ matrix.arch }}
 
-      - name: Install npm dependencies
-        run: npm ci
-
-      - name: Build Tauri app
-        # linuxdeploy is itself an AppImage and mounts via FUSE, which a container
-        # does not have. Without this the bundle dies on a fuse error AFTER the
-        # .deb and .rpm have already built.
+      - name: Build packages with plain cargo
+        # scripts/package-linux.sh runs cargo build and assembles the .deb,
+        # .rpm and AppImage itself. No Tauri bundler, no linuxdeploy download,
+        # no npm build step.
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
-        run: npm run tauri build
+        run: |
+          set -euo pipefail
+          if ! command -v appimagetool >/dev/null 2>&1; then
+            arch="$(uname -m)"
+            curl -fsSL -o /usr/local/bin/appimagetool \
+              "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${arch}.AppImage"
+            chmod +x /usr/local/bin/appimagetool
+          fi
+          ./scripts/package-linux.sh
 
       - name: Get version
         id: version
@@ -119,30 +117,28 @@ jobs:
         run: |
           set -euo pipefail
           V="${{ steps.version.outputs.version }}"
-          B=src-tauri/target/release/bundle
+          B=target/package
 
-          cd "$B/deb"
+          # package-linux.sh names the artifacts with package.json's version.
+          cd "$B"
           DEB_FILE=$(ls *.deb | head -n 1)
           mv "$DEB_FILE" "thinkutils_${V}_${{ matrix.deb_arch }}.deb"
 
-          cd ../rpm
           RPM_FILE=$(ls *.rpm | head -n 1)
           mv "$RPM_FILE" "thinkutils-${V}.${{ matrix.rpm_arch }}.rpm"
 
-          # The AppImage was uploaded under whatever Tauri defaulted to while the
-          # deb and rpm carried clean versioned names, so releases shipped one
-          # asset named inconsistently with the other two.
-          cd ../appimage
+          # The AppImage uses the deb architecture spelling on x86_64 and the rpm
+          # spelling on aarch64 (tests/release_asset_names.rs).
           APPIMAGE_FILE=$(ls *.AppImage | head -n 1)
           mv "$APPIMAGE_FILE" "thinkutils_${V}_${{ matrix.deb_arch }}.AppImage"
 
-      # cargo tauri build exiting 0 only proves the metadata parsed. These assert
-      # the package CONTAINS what it promises, before it is published.
+      # cargo build exiting 0 only proves the binary linked. These assert the
+      # package CONTAINS what it promises, before it is published.
       - name: Verify package contents
         run: |
           set -euo pipefail
           V="${{ steps.version.outputs.version }}"
-          deb="src-tauri/target/release/bundle/deb/thinkutils_${V}_${{ matrix.deb_arch }}.deb"
+          deb="target/package/thinkutils_${V}_${{ matrix.deb_arch }}.deb"
 
           # Listed ONCE into a variable, then matched with a herestring.
           #
@@ -167,20 +163,20 @@ jobs:
           # The binary's real machine type, not the matrix's claim about it. This
           # is the last point where a cross-compile mishap or a wrong runner is
           # still catchable before users get the package.
-          got=$(file -b src-tauri/target/release/thinkutils)
+          got=$(file -b target/release/thinkutils)
           case "$got" in
             *"${{ matrix.file_arch }}"*) ;;
             *) echo "::error::built binary is '$got', expected ${{ matrix.file_arch }}"; exit 1 ;;
           esac
 
-          # Tauri's dependency auto-detection is incomplete, so apt resolving the
-          # Depends line does not prove the binary can start. ldd is what proves it.
-          if ldd src-tauri/target/release/thinkutils | grep "not found"; then
+          # apt/dnf resolving the Depends line does not prove the binary can
+          # start. ldd is what proves every linked library resolves.
+          if ldd target/release/thinkutils | grep "not found"; then
             echo "::error::binary has unresolved shared libraries"
             exit 1
           fi
 
-          floor=$(objdump -T src-tauri/target/release/thinkutils \
+          floor=$(objdump -T target/release/thinkutils \
             | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -uV | tail -1)
           echo "highest glibc symbol required: ${floor}"
           case "${floor}" in
@@ -194,9 +190,9 @@ jobs:
         with:
           name: release-packages-${{ matrix.arch }}
           path: |
-            src-tauri/target/release/bundle/deb/*.deb
-            src-tauri/target/release/bundle/rpm/*.rpm
-            src-tauri/target/release/bundle/appimage/*.AppImage
+            target/package/*.deb
+            target/package/*.rpm
+            target/package/*.AppImage
           retention-days: 7
 
   # One job, after BOTH arches. The APT repository is rebuilt from scratch each
@@ -226,33 +222,31 @@ jobs:
           merge-multiple: true
           path: staged
 
-      - name: Restore the bundle layout
+      - name: Restore the package layout
         run: |
           set -euo pipefail
-          for kind in deb rpm appimage; do
-            mkdir -p "src-tauri/target/release/bundle/${kind}"
-          done
-          find staged -name '*.deb'      -exec mv {} src-tauri/target/release/bundle/deb/ ';'
-          find staged -name '*.rpm'      -exec mv {} src-tauri/target/release/bundle/rpm/ ';'
-          find staged -name '*.AppImage' -exec mv {} src-tauri/target/release/bundle/appimage/ ';'
+          mkdir -p target/package
+          find staged -name '*.deb'      -exec mv {} target/package/ ';'
+          find staged -name '*.rpm'      -exec mv {} target/package/ ';'
+          find staged -name '*.AppImage' -exec mv {} target/package/ ';'
 
           # Both arches must be present. A missing one would otherwise publish a
           # release quietly short of half its packages -- and the download page
           # advertises arm64, so users would follow a link to nothing.
           for a in amd64 arm64; do
-            ls src-tauri/target/release/bundle/deb/*_${a}.deb >/dev/null 2>&1 \
+            ls target/package/*_${a}.deb >/dev/null 2>&1 \
               || { echo "::error::no ${a} .deb among the artifacts - refusing to publish a half release"; exit 1; }
           done
-          find src-tauri/target/release/bundle -type f -print
+          find target/package -type f -print
 
       - name: Create Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v3
         with:
           files: |
-            src-tauri/target/release/bundle/deb/*.deb
-            src-tauri/target/release/bundle/rpm/*.rpm
-            src-tauri/target/release/bundle/appimage/*.AppImage
+            target/package/*.deb
+            target/package/*.rpm
+            target/package/*.AppImage
           draft: false
           prerelease: false
           generate_release_notes: true
@@ -281,7 +275,7 @@ jobs:
           # order deleted the existing package first and copied second, so a glob
           # that matched nothing left an empty apt/ -- which then got committed,
           # taking the repository offline for everyone installing via apt.
-          deb_count=$(ls -1 src-tauri/target/release/bundle/deb/*.deb 2>/dev/null | wc -l) || true
+          deb_count=$(ls -1 target/package/*.deb 2>/dev/null | wc -l) || true
           if [ "${deb_count:-0}" -eq 0 ]; then
             echo "::error::no .deb was built - refusing to touch the published APT repository"
             exit 1
@@ -305,7 +299,7 @@ jobs:
           # never in a half-updated state on disk.
           rm -rf gh-pages-dir/apt.new
           mkdir -p gh-pages-dir/apt.new
-          cp src-tauri/target/release/bundle/deb/*.deb gh-pages-dir/apt.new/
+          cp target/package/*.deb gh-pages-dir/apt.new/
 
           staged=$(ls -1 gh-pages-dir/apt.new/*.deb 2>/dev/null | wc -l) || true
           if [ "${staged:-0}" -eq 0 ]; then
@@ -432,5 +426,5 @@ jobs:
         with:
           name: thinkutils-packages-${{ steps.version.outputs.version }}
           path: |
-            src-tauri/target/release/bundle/deb/*.deb
-            src-tauri/target/release/bundle/rpm/*.rpm
+            target/package/*.deb
+            target/package/*.rpm

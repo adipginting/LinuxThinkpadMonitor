@@ -5,7 +5,7 @@
 #   ./scripts/bump-version.sh 0.1.11     # set every declaration
 #   ./scripts/bump-version.sh --check    # verify they agree (used by CI)
 #
-# CLAUDE.md documents four files that must be edited together, plus a cargo check
+# CLAUDE.md documents the files that must be edited together (now root Cargo.toml), plus a cargo check
 # to refresh Cargo.lock. Doing that by hand is how a tree ends up half-bumped:
 # the package filename says one version and the About dialog says another, or the
 # tag disagrees with the manifests and release.yml rejects it after a full build.
@@ -44,8 +44,8 @@ read_versions() {
     printf 'package.json|%s\n'              "$(jq -r .version package.json)"
     printf 'package-lock.json (top)|%s\n'   "$(jq -r .version package-lock.json)"
     printf 'package-lock.json (pkgs)|%s\n'  "$(jq -r '.packages."".version' package-lock.json)"
-    printf 'src-tauri/Cargo.toml|%s\n'      "$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)"
-    printf 'src-tauri/tauri.conf.json|%s\n' "$(jq -r .version src-tauri/tauri.conf.json)"
+    printf 'Cargo.toml|%s\n'                 "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+    printf 'Cargo.lock (thinkutils)|%s\n'      "$(awk '/^name = "thinkutils"$/{getline; if ($1 == "version") {gsub(/"/, "", $3); print $3; exit}}' Cargo.lock)"
     # Packaging manifests. A stale version here publishes a package whose
     # filename and contents disagree, and the AUR/COPR sources point at a git tag
     # that does not exist.
@@ -97,19 +97,15 @@ edit() {
     printf '  updated %s\n' "$label"
 }
 
-# package.json and tauri.conf.json: the first top-level "version" key.
+# package.json: the first top-level "version" key.
 edit package.json \
     "0,/\"version\": *\"[^\"]*\"/s//\"version\": \"$NEW_VERSION\"/" \
     "package.json"
 
-edit src-tauri/tauri.conf.json \
-    "0,/\"version\": *\"[^\"]*\"/s//\"version\": \"$NEW_VERSION\"/" \
-    "src-tauri/tauri.conf.json"
-
 # Cargo.toml: only the [package] version, never a dependency's.
-edit src-tauri/Cargo.toml \
+edit Cargo.toml \
     "0,/^version = \"[^\"]*\"/s//version = \"$NEW_VERSION\"/" \
-    "src-tauri/Cargo.toml"
+    "Cargo.toml"
 
 # package-lock.json declares the version TWICE -- at the top level and under
 # .packages."". Updating only the first is the classic half-bump, and npm ci
@@ -144,8 +140,9 @@ PY
 # refreshed in the same commit or CI sees a dirty tree.
 echo
 echo "Refreshing Cargo.lock"
-( cd src-tauri && cargo check --quiet 2>/dev/null ) || {
-    echo "warning: cargo check failed - refresh Cargo.lock manually before committing" >&2
+( cargo check --quiet 2>/dev/null ) || {
+    echo "error: cargo check failed - refresh Cargo.lock before committing" >&2
+    exit 1
 }
 
 echo

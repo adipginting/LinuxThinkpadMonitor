@@ -150,8 +150,9 @@ chmod +x thinkutils_*.AppImage
 ```
 
 ::: tip Use `apt install ./file.deb`, not `dpkg -i`
-`apt` pulls in the WebKit and GTK libraries ThinkUtils needs. `dpkg -i` does not,
-and leaves you resolving them by hand.
+`apt` pulls in the Mesa/Vulkan, xkbcommon, X11/xcb, Wayland and fontconfig
+libraries the native GPUI app needs. `dpkg -i` does not, and leaves you
+resolving them by hand.
 :::
 
 ## Ubuntu APT repository
@@ -251,9 +252,9 @@ Only fan control is ThinkPad-specific.
 ```bash
 git clone https://github.com/vietanhdev/ThinkUtils.git
 cd ThinkUtils
-npm install
-npm run tauri build
+cargo build --release
+./scripts/package-linux.sh
 ```
 
-Packages land in `src-tauri/target/release/bundle/`. See the
+Packages land in `target/package/`. See the
 [development guide](/development/architecture) for the toolchain you will need.

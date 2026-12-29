@@ -1,81 +1,51 @@
 # Architecture
 
-ThinkUtils is a **Tauri v2** app with a Rust backend and vanilla JavaScript frontend (no framework).
+ThinkUtils is a native Linux desktop app: a Rust backend (`thinkutils_lib`)
+driving a **GPUI** window (X11/Wayland + Vulkan via Mesa). There is no webview,
+JavaScript frontend or Tauri layer.
 
 ## Overview
 
 ```mermaid
 graph LR
-    Frontend["🖥️ Frontend\nVanilla JS + HTML + CSS"] -->|"invoke(cmd, args)"| Tauri["⚡ Tauri IPC"]
-    Tauri -->|"emit(event, payload)"| Frontend
-    Tauri --> Backend["⚙️ Rust Backend\nApiResponse&lt;T&gt;"]
+    UI["GPUI Window\nsrc/ui/ (Rust)"] --> Actions["Actions / State"]
+    Actions --> Backend["Rust services\nthinkutils_lib"]
     Backend --> Sysfs["/sys/**"]
     Backend --> Proc["/proc/acpi/ibm/fan"]
     Backend --> Sensors["lm-sensors"]
-    Backend --> Pkexec["pkexec"]
+    Backend --> Pkexec["pkexec / fan helper"]
+    Tray["Tray icon (ksni)"] --> Actions
+    Mcp["MCP server (streamable HTTP)"] --> Backend
 ```
 
-## Backend (Rust)
+## Code layout
 
-All Tauri commands return `ApiResponse<T> { success, data, error }` for consistent error handling. System operations requiring root use **pkexec** (PolicyKit) — the app itself runs unprivileged.
+| Path | Purpose |
+| --- | --- |
+| `src/main.rs` | GPUI entry point, window setup, CLI flags, single-instance socket |
+| `src/lib.rs` | Library crate shared by the app, examples and tests |
+| `src/ui/` | Shell, nine native views, modal layouts and keyboard bindings |
+| `src/input.rs`, `src/widgets.rs`, `src/theme.rs` | Inline editor primitive, controls and theme |
+| `src/desktop.rs`, `src/tray.rs` | Desktop helpers, single-instance socket and session tray |
+| `src/tray.rs`, `src/desktop.rs` | Tray integration, XDG desktop helpers |
+| `src/fan_control.rs` | Manual fan speed via `/proc/acpi/ibm/fan`, helper/polkit generation |
+| `src/fan_curve.rs` | Temperature-based auto fan control background task |
+| `src/battery.rs` | Reads `/sys/class/power_supply/BAT0\|BAT1/` |
+| `src/performance.rs` | CPU governor, turbo boost, power profiles via sysfs |
+| `src/monitor.rs` | System stats (CPU, memory, disk, network, processes) |
+| `src/permissions.rs`, `src/privileged.rs` | One-time permission setup via pkexec |
+| `src/security.rs` | ClamAV integration |
+| `src/sync.rs` | Google OAuth2 + Drive-based settings backup/restore |
+| `src/settings.rs` | Persistent JSON settings |
+| `src/system_info.rs` | Hardware information |
+| `src/mcp.rs` | MCP server for AI integration |
+| `examples/gen-packaging.rs` | Regenerates the helper and polkit rule from source |
 
-### Modules
+All service calls return `ApiResponse<T> { success, data, error }` at the
+boundary. System operations requiring root go through **pkexec** and the
+package-owned fan helper (PolicyKit rule); the app itself runs unprivileged.
 
-| Module | Purpose |
-|--------|---------|
-| `fan_control.rs` | Manual fan speed via `/proc/acpi/ibm/fan` |
-| `fan_curve.rs` | Temperature-based auto fan control (background task, runs every 2s) |
-| `battery.rs` | Reads `/sys/class/power_supply/BAT0\|BAT1/` |
-| `performance.rs` | CPU governor, turbo boost, power profiles via sysfs |
-| `monitor.rs` | System stats (CPU, memory, disk, network, processes) |
-| `permissions.rs` | One-time permission setup via pkexec |
-| `security.rs` | ClamAV integration |
-| `sync.rs` | Google OAuth2 + Drive-based settings backup/restore |
-| `settings.rs` | Persistent storage via tauri-plugin-store |
-| `system_info.rs` | Hardware information |
-| `auth.rs` | OAuth helpers |
-| `mcp.rs` | MCP server for AI integration |
-
-### Communication Pattern
-
-```mermaid
-sequenceDiagram
-    participant F as Frontend
-    participant T as Tauri IPC
-    participant B as Rust Backend
-    participant S as Linux System
-
-    F->>T: invoke('set_fan_level', {level: 5})
-    T->>B: Call handler
-    B->>S: Write to /proc/acpi/ibm/fan
-    S-->>B: OK
-    B-->>T: ApiResponse { success: true }
-    T-->>F: Promise resolves
-
-    Note over B,F: Backend can push events too
-    B-)F: emit("fan-update", data)
-```
-
-## Frontend (JavaScript)
-
-### Core Modules
-
-| Module | Purpose |
-|--------|---------|
-| `app.js` | Initialization entry point |
-| `state.js` | Centralized state object (current mode, intervals, locks) |
-| `dom.js` | Cached DOM element references |
-| `navigation.js` | View routing via sidebar `data-feature` attributes |
-| `settingsManager.js` | Load/save/apply settings coordination |
-| `fanCurve.js` | Canvas-based interactive curve editor with draggable points |
-| `templateLoader.js` | HTML template loading |
-| `titlebar.js` | Custom window titlebar |
-
-### View Modules (`views/`)
-
-One JS file per feature: `home.js`, `fan.js`, `battery.js`, `performance.js`, `monitor.js`, `system.js`, `security.js`, `sync.js`, `mcp.js`.
-
-## Permission Model
+## Permission model
 
 ```mermaid
 flowchart TD
@@ -91,23 +61,32 @@ flowchart TD
     I --> K["⚠️ Resets on reboot"]
 ```
 
-See [Permissions](/guide/permissions) for user-facing details.
+See [Permissions](/guide/permissions) for user-facing details and
+[Packaging](/development/packaging) for where each package format installs the
+helper and rule.
 
 ## Development
 
 ```bash
-npm run tauri dev       # Dev mode with hot reload
-npm run tauri build     # Production build
-npm run validate        # Lint + format check
-cargo test              # Rust tests (from src-tauri/)
+cargo run                     # debug build, native GPUI window
+cargo build --release         # release binary at target/release/thinkutils
+cargo test                    # Rust tests (root manifest)
+npm ci && npm run validate    # docs/repository lint + format check (optional)
+./scripts/package-linux.sh    # .deb, .rpm, AppImage into target/package/
+./scripts/test-gui-packages-docker.sh   # launch-test packages in containers
 ```
 
-## Version Bumping
+Linux build dependencies for GPUI: `libxkbcommon-dev`, `libx11-dev`,
+`libxcb1-dev`, `libwayland-dev`, `libfontconfig1-dev`, `libgl1-mesa-dev`,
+`libegl1-mesa-dev`, `libvulkan-dev`, `libssl-dev`, `pkg-config` (Debian names;
+see CI workflows for the full install command).
 
-Version must be updated in 4 files before release:
-- `package.json`
-- `package-lock.json` (2 occurrences at top)
-- `src-tauri/Cargo.toml`
-- `src-tauri/tauri.conf.json`
+## Version bumping
 
-After committing, tag with `git tag vX.Y.Z` and push — GitHub Actions builds and publishes release artifacts.
+`./scripts/bump-version.sh X.Y.Z` updates every declaration together:
+`package.json`, `package-lock.json` (both version fields), `Cargo.toml`,
+`Cargo.lock`, `packaging/aur/PKGBUILD` and `packaging/copr/thinkutils.spec`.
+CI runs `./scripts/bump-version.sh --check`.
+
+After committing, tag with `git tag vX.Y.Z` and push — GitHub Actions builds
+and publishes the release artifacts.
