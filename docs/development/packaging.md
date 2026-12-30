@@ -40,8 +40,24 @@ in `packaging/copr/thinkutils.spec`).
 
 ```bash
 ./scripts/package-linux.sh            # .deb, .rpm, AppImage into target/package/
-FORMATS=deb ./scripts/upgrade.sh      # build the .deb and install it
+./scripts/build-deb.sh                # native .deb into target/package/
+./scripts/install-local.sh            # build that .deb and install it (Debian/Ubuntu)
 ```
+
+`build-deb.sh` accepts `CARGO_FLAGS` (for example `--release --locked --offline`)
+and refuses to cross-package a different architecture. `install-local.sh` uses
+`apt` for missing runtime dependencies and the local package, validates its
+architecture, and fails if ThinkUtils is running. Set
+`DEB=target/package/thinkutils_VERSION_ARCH.deb` to install an existing package
+without rebuilding it.
+
+`./scripts/install-local.sh --user` is the user-only alternative: it builds
+the release binary without creating a `.deb` and installs the executable,
+launcher and icon under `$XDG_BIN_HOME` and `$XDG_DATA_HOME` (defaults
+`~/.local/bin` and `~/.local/share`). It does not install the fan helper or
+any polkit rule, and does not ask for sudo. Set `BIN=target/release/thinkutils`
+to reuse an existing binary. A launcher already pointing at a custom path is
+left untouched.
 
 `scripts/package-linux.sh` also honours `FORMATS="deb rpm appimage"` to build a
 subset. An AppImage needs `appimagetool` (or `mksquashfs` plus `APPIMAGE_RUNTIME`

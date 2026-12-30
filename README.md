@@ -215,10 +215,26 @@ cargo run -- --view home
 
 3. **Build and package for production:**
 ```bash
-./scripts/package-linux.sh
+./scripts/package-linux.sh          # .deb, .rpm and AppImage
+./scripts/build-deb.sh              # .deb only, on this machine's architecture
 ```
 
-The native packages are written to `target/package/`.
+The native packages are written to `target/package/`. On a Debian/Ubuntu
+machine, `./scripts/install-local.sh` builds and installs the `.deb`. Use
+`DEB=/path/to/thinkutils_VERSION_ARCH.deb ./scripts/install-local.sh` for an
+existing package; the installer checks its version and architecture. Close
+ThinkUtils before replacing it.
+
+To install only for the current user, without sudo or a system fan helper:
+
+```bash
+./scripts/install-local.sh --user
+BIN=target/release/thinkutils ./scripts/install-local.sh --user  # existing binary
+```
+
+This puts the binary in `~/.local/bin` and the launcher and icon in
+`~/.local/share`. Set `XDG_BIN_HOME` or `XDG_DATA_HOME` to use other locations.
+Fan controls that need system permissions still need setup from within the app.
 
 ### Code Quality & Linting
 

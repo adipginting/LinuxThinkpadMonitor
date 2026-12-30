@@ -12,7 +12,9 @@ cargo test                               # Library, binary and integration tests
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 ./scripts/package-linux.sh               # Native .deb, .rpm and AppImage staging
-./scripts/upgrade.sh                     # Build and install the .deb
+./scripts/build-deb.sh                   # Native .deb into target/package/
+./scripts/install-local.sh               # Build/install .deb (or --user for XDG)
+./scripts/upgrade.sh                     # Legacy dpkg build-and-install entry point
 npm ci && npm run validate               # Documentation lint and formatting
 ```
 

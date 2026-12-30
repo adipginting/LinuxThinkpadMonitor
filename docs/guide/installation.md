@@ -65,11 +65,25 @@ The app is native GPUI (X11/Wayland + Vulkan via Mesa); there is no Tauri
 bundler or npm build step. Runtime packages are listed in
 [packaging](/development/packaging).
 
-Or build and install the .deb in one step:
+For a local Ubuntu/Debian install, build a `.deb` for this architecture or
+install it in one step (close ThinkUtils first):
 
 ```bash
-./scripts/upgrade.sh
+./scripts/build-deb.sh       # target/package/thinkutils_VERSION_ARCH.deb
+./scripts/install-local.sh   # build and install that package with apt
 ```
+
+Set `DEB=/path/to/package.deb ./scripts/install-local.sh` to install a `.deb`
+you already built. For a per-user install, without sudo or system fan helper
+installation, run `./scripts/install-local.sh --user`. This builds the release
+binary and installs it to `~/.local/bin/thinkutils`, with the launcher and icon
+under `~/.local/share`. Override those directory roots with `XDG_BIN_HOME` and
+`XDG_DATA_HOME`; reuse an existing binary with
+`BIN=target/release/thinkutils ./scripts/install-local.sh --user`. Fan controls
+that require system permissions still need setup inside the app.
+
+The older `./scripts/upgrade.sh` entry remains and builds the `.deb` before
+using `dpkg`.
 
 ## Compatibility
 
